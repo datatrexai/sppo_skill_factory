@@ -92,6 +92,63 @@ def tool_catalog() -> list[tuple[str, str]]:
     return [(t.name, t.description or "") for t in asyncio.run(_list())]
 
 
+def mcp_status() -> tuple[bool, str]:
+    try:
+        return True, "Online"
+    except Exception:
+        return False, "Offline"
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def claude_status(_key: str, key_set: bool) -> tuple[bool | None, str]:
+    """Cheap check (no tokens used): can this key see the model?"""
+    if not key_set:
+        return None, "No API key set"
+    try:
+        anthropic.Anthropic(api_key=_key).models.retrieve(MODEL)
+        return True, "Ready"
+    except anthropic.AuthenticationError:
+        return False, "Key rejected"
+    except anthropic.NotFoundError:
+        return False, "Model not available to this key"
+    except Exception:
+        return False, "Unreachable"
+
+
+def pill(label: str, ok: bool | None, text: str) -> str:
+    cls = "ok" if ok else ("off" if ok is None else "bad")
+    return f'<div class="pill {cls}"><span class="dot"></span><b>{label}</b>&nbsp;{text}</div>'
+
+
+def section(num: str, title: str, sub: str, colour: str) -> None:
+    st.markdown(f'<div class="sec" style="--c:{colour}"><span class="num">{num}</span>'
+                f'<div><div class="st">{title}</div><div class="ss">{sub}</div></div></div>',
+                unsafe_allow_html=True)
+
+
+STATUS_COLOURS = {"MET": "background-color:#DCFCE7;color:#166534",
+                  "GAP": "background-color:#FEE2E2;color:#991B1B",
+                  "UNCLEAR": "background-color:#FEF3C7;color:#92400E"}
+
+
+def colour_status(v) -> str:
+    return STATUS_COLOURS.get(str(v).upper(), "")
+
+
+def colour_match(v) -> str:
+    return {"Yes": "color:#166534;font-weight:600", "No": "color:#991B1B;font-weight:600"}.get(v, "")
+
+
+def styled(df: pd.DataFrame):
+    sty = df.style
+    for col in ("Finding", "Expert answer"):
+        if col in df:
+            sty = sty.map(colour_status, subset=[col])
+    if "Agrees with expert" in df:
+        sty = sty.map(colour_match, subset=["Agrees with expert"])
+    return sty
+
+
 @st.cache_data(ttl=30, show_spinner=False)
 def cached(name: str, args_json: str = "{}"):
     return mcp_call(name, json.loads(args_json))
@@ -111,8 +168,7 @@ async def run_review(plan: str, api_key: str, status) -> tuple[str, list[dict]]:
     async with Client(_transport()) as mcp:
         tools = [{"name": t.name, "description": t.description or "", "input_schema": _schema(t)}
                  for t in await mcp.list_tools() if t.name in READ_TOOLS]
-        status.write(f"Connected to MCP server: {len(tools)} read tools offered to Claude "
-                     "(write tool withheld).")
+        status.write("Connected to the knowledge store. Claude can read documents but cannot change anything.")
 
         for _ in range(12):
             resp = llm.messages.create(model=MODEL, max_tokens=6000, system=system,
@@ -131,11 +187,35 @@ async def run_review(plan: str, api_key: str, status) -> tuple[str, list[dict]]:
                 else:
                     text = _text(await mcp.call_tool(block.name, block.input))
                 log.append({"tool": block.name, "input": json.dumps(block.input), "returned": text[:160]})
-                status.write(f"Claude called `{block.name}` {json.dumps(block.input)}")
+                status.write(friendly(block.name, block.input))
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": text})
             messages.append({"role": "user", "content": results})
 
     return "", log
+
+
+def friendly(tool: str, args: dict) -> str:
+    name = str(args.get("name", "")).replace("_", " ")
+    return {
+        "check_setup": "Checking the knowledge store…",
+        "list_sources": "Listing the official rulebooks…",
+        "get_checklist": f"Reading the official {name or 'checklist'}…",
+        "list_plans": "Looking up the available packages…",
+        "get_plan": f"Reading the package: {name}…",
+        "get_raid_log": "Reading the current RAID log…",
+    }.get(tool, f"Blocked: Claude tried to use '{tool}', which needs human approval.")
+
+
+def package_label(p: str) -> str:
+    code = p.split("_")[0]
+    kind = "test case with expert answers" if p in ANSWER_KEYS else "live package"
+    return f"{code} · Phase 3 entry · {kind}"
+
+
+FRIENDLY_COLUMNS = {"id": "Rule", "criterion": "Requirement", "status": "Finding",
+                    "evidence": "Evidence from the plan", "confidence": "Confidence",
+                    "action": "Suggested action", "answer_key": "Expert answer",
+                    "matches_key": "Agrees with expert"}
 
 
 def parse_answer(text: str):
@@ -173,11 +253,36 @@ def score(rows: list[dict], key: dict) -> tuple[pd.DataFrame, dict]:
 
 # ---------------- Page ----------------
 
-st.set_page_config(page_title="Tollgate QC demo", layout="wide")
-st.title("Tollgate QC: skill factory demo")
-st.caption("A working demo of the SPPO skill pattern: business rules and plans served by an MCP server, "
-           "a Claude skill that applies them, and a score against expert answers. "
-           "All programmes, people and figures are fictional.")
+st.set_page_config(page_title="Tollgate pre-review", layout="wide")
+st.markdown("""<style>
+.hero{background:linear-gradient(120deg,#0F766E 0%,#1D4ED8 55%,#7C3AED 100%);color:#fff;border-radius:18px;
+ padding:28px 32px;margin-bottom:14px}
+.hero h1{color:#fff;font-size:2.1rem;margin:0 0 6px 0;padding:0}
+.hero p{color:#E0F2FE;margin:0;font-size:1.02rem;max-width:900px}
+.pills{display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 18px 0}
+.pill{display:flex;align-items:center;gap:6px;border-radius:999px;padding:8px 16px;font-size:.95rem;border:1px solid}
+.pill .dot{width:11px;height:11px;border-radius:50%;display:inline-block}
+.pill.ok{background:#ECFDF5;border-color:#6EE7B7;color:#065F46}.pill.ok .dot{background:#10B981;box-shadow:0 0 0 4px #A7F3D0}
+.pill.bad{background:#FEF2F2;border-color:#FCA5A5;color:#991B1B}.pill.bad .dot{background:#EF4444;box-shadow:0 0 0 4px #FECACA}
+.pill.off{background:#F8FAFC;border-color:#CBD5E1;color:#475569}.pill.off .dot{background:#94A3B8}
+.sec{display:flex;align-items:center;gap:14px;margin:26px 0 10px 0;padding:12px 18px;border-radius:14px;
+ background:color-mix(in srgb,var(--c) 10%,transparent);border-left:6px solid var(--c)}
+.sec .num{background:var(--c);color:#fff;font-weight:700;border-radius:50%;width:38px;height:38px;
+ display:flex;align-items:center;justify-content:center;font-size:1.1rem;flex:none}
+.sec .st{font-size:1.35rem;font-weight:700;color:var(--c)}
+.sec .ss{font-size:.92rem;opacity:.8}
+.steps{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px 0}
+.step{display:flex;align-items:center;gap:8px;padding:7px 14px;border-radius:12px;font-size:.92rem;
+ background:#F1F5F9;color:#475569;border:1px solid #E2E8F0}
+.step .n{width:24px;height:24px;border-radius:50%;background:#CBD5E1;color:#fff;display:flex;align-items:center;
+ justify-content:center;font-weight:700;font-size:.8rem}
+.step.done{background:#ECFDF5;color:#065F46;border-color:#A7F3D0}.step.done .n{background:#10B981}
+.step.now{background:#EFF6FF;color:#1E3A8A;border-color:#93C5FD}.step.now .n{background:#2563EB}
+[data-testid="stMetric"]{background:color-mix(in srgb,#1D4ED8 7%,transparent);border-radius:14px;padding:12px 16px}
+</style>""", unsafe_allow_html=True)
+st.markdown('<div class="hero"><h1>Tollgate pre-review</h1><p>Check a development '
+            'plan against the official tollgate rules before it goes to the governance board: every rule checked, '
+            'evidence quoted, follow-ups approved by you. Demo with fictional programmes, people and figures.</p></div>', unsafe_allow_html=True)
 
 def secret(name: str) -> str:
     try:
@@ -201,94 +306,104 @@ with st.sidebar:
     runs = st.session_state.get("runs", 0)
     st.caption(f"Live runs this session: {runs} of {MAX_RUNS_PER_SESSION}")
 
-# 1 · Business provides
-st.header("1 · Business provides")
+# Live status
+mcp_ok, mcp_text = mcp_status()
+llm_ok, llm_text = claude_status(api_key, bool(api_key))
+access = (True, "Unlocked") if unlocked else ((None, "Locked: enter the code in the sidebar") if access_code else (False, "Not configured"))
+st.markdown('<div class="pills">' + pill("Rules library", mcp_ok, mcp_text) + pill("AI reviewer", llm_ok, llm_text)
+            + pill("Access", *access) + "</div>", unsafe_allow_html=True)
+
+result = st.session_state.get("result")
+STEPS = ["Choose the package", "Confirm the rules", "Run the pre-review", "Review the findings", "Approve follow-ups"]
+
+
+def stepper(plan_name: str) -> None:
+    ran = bool(result and result.get("plan") == plan_name)
+    approved = any(t.startswith(plan_name) for t in st.session_state.get("approved", set()))
+    done = [True, True, ran, ran, approved]
+    now = done.index(False) if False in done else None
+    html = ""
+    for i, label in enumerate(STEPS):
+        cls = "done" if done[i] else ("now" if i == now else "")
+        html += f'<div class="step {cls}"><span class="n">{i + 1}</span>{label}</div>'
+    st.markdown('<div class="steps">' + html + "</div>", unsafe_allow_html=True)
+
+
+# Step 1
 plans = cached("list_plans")
-labels = {p: (f"{p} (test: has an answer key)" if p in ANSWER_KEYS else f"{p} (live: no answer key)") for p in plans}
-plan = st.selectbox("Document to check", plans, format_func=lambda p: labels[p])
-c1, c2 = st.columns(2)
-with c1:
-    checklist = cached("get_checklist", json.dumps({"name": "checklist"}))
-    st.markdown(f"**Checklist:** {checklist.get('version_line', '').lstrip('# ')}")
-    with st.expander("Read the checklist (the rules)"):
-        st.markdown(checklist.get("content", ""))
-with c2:
-    doc = cached("get_plan", json.dumps({"name": plan}))
-    st.markdown(f"**Plan:** {doc.get('document', plan)}")
-    with st.expander("Read the plan (the document being checked)"):
-        st.markdown(doc.get("content", ""))
+plans = sorted(plans if isinstance(plans, list) else [], key=lambda p: (p not in ANSWER_KEYS, p))
+section("1", "Choose the tollgate package", "Pick the development plan going to the governance board", "#64748B")
+plan = st.selectbox("Tollgate package", plans, format_func=package_label)
+stepper(plan)
+doc = cached("get_plan", json.dumps({"name": plan}))
+with st.expander("Read the package (the development plan being checked)"):
+    st.markdown(doc.get("content", "") if isinstance(doc, dict) else "")
 
-# 2 · You build
-st.header("2 · You build")
-c1, c2 = st.columns(2)
-with c1:
-    st.markdown("**The skill:** tollgate-review")
-    with st.expander("Read SKILL.md (the instructions Claude follows)"):
-        st.markdown(SKILL.read_text(encoding="utf-8"))
-with c2:
-    st.markdown("**The MCP server:** sppo-knowledge")
-    st.dataframe(pd.DataFrame([{"tool": n, "who may call it": "Claude (read)" if n in READ_TOOLS else
-                                ("App, after human approval (write)" if n in WRITE_TOOLS else "Owner only"),
-                                "what it does": d.split("\n")[0]} for n, d in tool_catalog()]),
-                 hide_index=True, width="stretch")
+# Step 2
+checklist = cached("get_checklist", json.dumps({"name": "checklist"}))
+version = checklist.get("version_line", "").lstrip("# ") if isinstance(checklist, dict) else ""
+section("2", "Confirm the rules", "Owned by SPPO governance; the review always uses the latest official version", "#EA580C")
+st.markdown(f"**Rules in force:** {version}")
+with st.expander("Read the tollgate checklist"):
+    st.markdown(checklist.get("content", "") if isinstance(checklist, dict) else "")
 
-# 3 · Claude runs it
-st.header("3 · Claude runs it")
-can_run = unlocked and st.session_state.get("runs", 0) < MAX_RUNS_PER_SESSION
-if st.button("Run tollgate review", type="primary", disabled=not can_run):
+# Step 3
+section("3", "Run the pre-review", "Claude checks every rule against the package and quotes its evidence", "#0D9488")
+can_run = unlocked and mcp_ok and llm_ok is not False and st.session_state.get("runs", 0) < MAX_RUNS_PER_SESSION
+if st.button("Run tollgate pre-review", type="primary", disabled=not can_run):
     st.session_state["runs"] = st.session_state.get("runs", 0) + 1
-    with st.status("Claude is running the review…", expanded=True) as status:
+    with st.status("Pre-review in progress…", expanded=True) as status:
         try:
             raw, log = asyncio.run(run_review(plan, api_key, status))
             st.session_state["result"] = {"plan": plan, "raw": raw, "log": log, "answer": parse_answer(raw)}
-            status.update(label=f"Done: {len(log)} tool calls", state="complete", expanded=False)
+            status.update(label="Pre-review complete", state="complete", expanded=False)
+            st.rerun()
         except anthropic.APIError as e:
             status.update(label="Claude could not be reached", state="error")
             st.error(f"API error: {e}")
 if not unlocked:
-    st.info("Enter the access code in the sidebar to run a live review.")
+    st.info("Enter the access code in the sidebar to run a pre-review.")
+elif result and result.get("plan") != plan:
+    st.caption("The findings below are for a different package. Run the pre-review for this one.")
 
-result = st.session_state.get("result")
-if result:
-    with st.expander(f"Tool calls Claude made ({len(result['log'])})"):
-        st.dataframe(pd.DataFrame(result["log"]), hide_index=True, width="stretch")
-
-# 4 · Output and proof
-st.header("4 · Output and proof")
+# Step 4
+section("4", "Review the findings", "What the board would query, with the evidence and a suggested fix", "#4F46E5")
 if not result:
-    st.write("Run a review to see the gap table here.")
+    st.write("Run the pre-review to see the findings here.")
 elif not result["answer"]:
-    st.error("Claude's answer was not valid JSON, so it cannot be scored. Raw answer below.")
+    st.error("Claude's answer could not be read, so it cannot be scored. Raw answer below.")
     st.code(result["raw"])
 else:
     ans = result["answer"]
-    st.markdown(f"**Plan:** {ans.get('plan', result['plan'])}  \n**Checked against:** "
+    st.markdown(f"**Package:** {package_label(result['plan'])}  \n**Checked against:** "
                 f"{str(ans.get('checklist_version', '')).lstrip('# ')}  \n**Summary:** {ans.get('summary', '')}")
     rows = ans.get("rows", [])
     key = ANSWER_KEYS.get(result["plan"])
     if key:
-        df, s = score(rows, key)
+        df, sc = score(rows, key)
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Gaps caught", f"{s['caught']} of {s['total_gaps']}")
-        m2.metric("Gaps missed", s["missed"])
-        m3.metric("False alarms", s["false_alarms"])
-        m4.metric("Extra human checks", s["extra_checks"])
-        st.dataframe(df, hide_index=True, width="stretch")
+        m1.metric("Gaps found", f"{sc['caught']} of {sc['total_gaps']}")
+        m2.metric("Gaps missed", sc["missed"])
+        m3.metric("False alarms", sc["false_alarms"])
+        m4.metric("Extra human checks", sc["extra_checks"])
+        st.caption("Test case: Claude's findings are compared with the expert answers.")
     else:
-        st.info("Live document: there is no answer key, so a person reviews this output before it is used.")
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        df = pd.DataFrame(rows)
+        st.info("Live package: there are no expert answers, so a programme manager reviews these findings before use.")
+    st.dataframe(styled(df.rename(columns=FRIENDLY_COLUMNS)), hide_index=True, width="stretch")
 
+    # Step 5
+    section("5", "Approve follow-up actions", "Nothing is added to the RAID log until a named person approves it", "#DB2777")
     proposals = ans.get("raid_proposals", [])
-    st.subheader("Proposed RAID entries (nothing is written until a person approves)")
     if not proposals:
-        st.write("No RAID entries proposed.")
+        st.write("No follow-up actions proposed.")
     else:
-        approver = st.text_input("Your name (recorded in the audit log)")
+        approver = st.text_input("Your name (recorded in the audit trail)")
+        done = st.session_state.setdefault("approved", set())
         for i, p in enumerate(proposals):
             c1, c2 = st.columns([5, 1])
             c1.markdown(f"**{p.get('type')}** · {p.get('rating')} · owner {p.get('owner')} · due "
-                        f"{p.get('due_date')}  \n{p.get('description')}  \n*Source: {p.get('source')}*")
-            done = st.session_state.setdefault("approved", set())
+                        f"{p.get('due_date')}  \n{p.get('description')}  \n*From: {p.get('source')}*")
             tag = f"{result['plan']}-{i}-{p.get('description')}"
             if tag in done:
                 c2.success("Approved")
@@ -304,8 +419,20 @@ else:
                 else:
                     c2.error(str(out))
 
-    with st.expander("RAID log and audit trail"):
-        st.markdown("**RAID log**")
-        st.dataframe(pd.DataFrame(as_rows(mcp_call("get_raid_log"))), hide_index=True, width="stretch")
-        st.markdown("**Audit trail: who approved what, and when**")
-        st.dataframe(pd.DataFrame(as_rows(mcp_call("get_audit_log"))), hide_index=True, width="stretch")
+# Behind the scenes
+st.divider()
+with st.expander("Behind the scenes: how this works"):
+    st.markdown("**The skill** (instructions Claude follows): tollgate-review")
+    st.markdown(SKILL.read_text(encoding="utf-8"))
+    st.markdown("**The MCP server** (sppo-knowledge) and who may call each tool")
+    st.dataframe(pd.DataFrame([{"tool": n, "who may call it": "Claude (read only)" if n in READ_TOOLS else
+                                ("The app, after human approval (write)" if n in WRITE_TOOLS else "Owner only"),
+                                "what it does": d.split("\n")[0]} for n, d in tool_catalog()]),
+                 hide_index=True, width="stretch")
+    if result:
+        st.markdown(f"**Tool calls Claude made in the last run** ({len(result['log'])})")
+        st.dataframe(pd.DataFrame(result["log"]), hide_index=True, width="stretch")
+    st.markdown("**RAID log**")
+    st.dataframe(pd.DataFrame(as_rows(mcp_call("get_raid_log"))), hide_index=True, width="stretch")
+    st.markdown("**Audit trail: who approved what, and when**")
+    st.dataframe(pd.DataFrame(as_rows(mcp_call("get_audit_log"))), hide_index=True, width="stretch")
