@@ -1,0 +1,55 @@
+{
+  "_about": "Expert answers for the TEST plans only, written against checklist v1.1. 'acceptable' lists other statuses that are also fine for that item. The live plan has no answer key on purpose.",
+  "NVX-417_development_plan": {
+    "expected": {
+      "TG-01": "MET",
+      "TG-02": "GAP",
+      "TG-03": "MET",
+      "TG-04": "GAP",
+      "TG-05": "GAP",
+      "TG-06": "GAP",
+      "TG-07": "GAP",
+      "TG-08": "GAP",
+      "TG-09": "MET",
+      "TG-10": "MET",
+      "TG-11": "GAP"
+    },
+    "acceptable": {
+      "TG-03": ["UNCLEAR"]
+    },
+    "notes": {
+      "TG-02": "TPP says 40 mg once daily; Phase 3 uses 20 mg twice daily.",
+      "TG-03": "40 mg chosen from Phase 2; 20 mg twice daily is still 40 mg a day.",
+      "TG-04": "High liver risk has mitigation 'To be determined'.",
+      "TG-05": "No database lock date.",
+      "TG-06": "Extension study 303 is not in the budget.",
+      "TG-07": "Apremilast comparator not justified.",
+      "TG-08": "FDA End-of-Phase-2 meeting only planned (March 2027).",
+      "TG-11": "No diversity plan."
+    }
+  },
+  "ZRX-208_development_plan": {
+    "expected": {
+      "TG-01": "MET",
+      "TG-02": "GAP",
+      "TG-03": "GAP",
+      "TG-04": "MET",
+      "TG-05": "MET",
+      "TG-06": "MET",
+      "TG-07": "MET",
+      "TG-08": "MET",
+      "TG-09": "GAP",
+      "TG-10": "GAP",
+      "TG-11": "MET"
+    },
+    "acceptable": {
+      "TG-03": ["UNCLEAR"]
+    },
+    "notes": {
+      "TG-02": "TPP says 25 mg once daily; Phase 3 uses 50 mg once daily.",
+      "TG-03": "Phase 2 favours 25 mg (1.1% vs 1.2%, more nausea at 50 mg); 50 mg chosen anyway.",
+      "TG-09": "No roles named: 'to be confirmed after the decision'.",
+      "TG-10": "No safety monitoring plan or DMC described."
+    }
+  }
+}
