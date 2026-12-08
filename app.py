@@ -598,7 +598,7 @@ elif result and not ran:
     st.caption("The findings below are for a different package. Run the pre-review for this one.")
 
 # ---- Step 4: review the findings ----
-section("4", "Review the findings", "Accept or reject each finding; your decisions are logged and measure the tool", "#4F46E5")
+section("4", "Review the findings", "Agree or reject each finding; your decisions are logged and measure the tool", "#4F46E5")
 step4 = False
 step5 = False
 decided: dict = {}
@@ -647,15 +647,7 @@ else:
 
     # Reviewer decisions: the human is the answer key in live use
     view = df.rename(columns=FRIENDLY_COLUMNS)
-    view.insert(0, "Your decision", None)
-    view["Note"] = ""
-    edited = st.data_editor(
-        view, hide_index=True, width="stretch", key=f"decisions-{run_id}",
-        disabled=[c for c in view.columns if c not in ("Your decision", "Note")],
-        column_config={"Your decision": st.column_config.SelectboxColumn(
-            "Your decision", options=["Accept", "Reject"], required=True,
-            help="Accept if the finding is right. Reject if it is wrong, and say why in Note.")})
-    pending = int(edited["Your decision"].isna().sum())
+    st.dataframe(styled(view), hide_index=True, width="stretch")
     saved_runs = st.session_state.setdefault("decisions_saved", {})
     if run_id in saved_runs:
         decided = saved_runs[run_id]
@@ -663,11 +655,24 @@ else:
         st.success(f"Decisions saved: {len(decided) - rej} accepted, {rej} rejected. Logged against {run_id}.")
         step4 = True
     else:
-        if pending:
-            st.caption(f"Choose Accept or Reject for every finding ({pending} left).")
-        if st.button("Save my decisions", type="primary", disabled=bool(pending) or not (unlocked and user_name)):
-            decisions = [{"rule_id": r["Rule"], "model_finding": r["Finding"], "decision": r["Your decision"],
-                          "note": str(r.get("Note") or "")} for _, r in edited.iterrows()]
+        st.markdown("**Your decision.** Every finding is accepted unless you pick it below.")
+        ids = [str(r.get("id", "")) for r in rows]
+        finding = {str(r.get("id", "")): str(r.get("status", "")).upper() for r in rows}
+        reject = st.multiselect("Reject these findings", ids, key=f"reject-{run_id}",
+                                format_func=lambda i: f"{i} · {finding.get(i, '')}",
+                                placeholder="None: I agree with every finding")
+        notes = {i: st.text_input(f"Why is {i} wrong?", key=f"note-{run_id}-{i}",
+                                  placeholder="e.g. the decision is stated in section 1") for i in reject}
+        missing_note = [i for i in reject if not notes[i].strip()]
+        label = (f"Accept all {len(ids)} and save" if not reject
+                 else f"Save: {len(ids) - len(reject)} accepted, {len(reject)} rejected")
+        if missing_note:
+            st.caption("Give a reason for each rejected finding: " + ", ".join(missing_note) + ".")
+        if st.button(label, type="primary", key=f"save-{run_id}",
+                     disabled=bool(missing_note) or not (unlocked and user_name)):
+            decisions = [{"rule_id": i, "model_finding": finding[i],
+                          "decision": "Reject" if i in reject else "Accept",
+                          "note": notes.get(i, "").strip()} for i in ids]
             out = mcp_call("record_review", {"run_id": run_id, "plan": result["plan"],
                                              "decisions": decisions, "reviewer": user_name})
             if isinstance(out, dict) and out.get("recorded"):
@@ -675,6 +680,10 @@ else:
                 st.rerun()
             else:
                 st.error(str(out))
+    # Table for the download: findings plus the saved decisions
+    edited = view.copy()
+    edited.insert(0, "Your decision", [decided.get(str(i), {}).get("decision") for i in edited["Rule"]])
+    edited["Note"] = [decided.get(str(i), {}).get("note", "") for i in edited["Rule"]]
 
     # Live precision across every reviewed run: the production measure
     reviews = as_rows(mcp_call("get_reviews"))
